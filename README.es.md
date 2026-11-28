@@ -10,7 +10,7 @@
 Cliente oficial en **Node.js & TypeScript** para la plataforma **Geo-Engine** (`v3.0.0-rc.1`).
 
 > ⚠️ **Release candidate / experimental:** `v3.0.0-rc.1` se publica bajo la etiqueta `next` (`npm install geo-engine-node@next`). El módulo GeoIdentity (`client.identity`, `geo-engine-node/identity`) es **experimental**: su contrato (`/v1/evaluate`) está en **borrador** y **no se recomienda en producción**. Es una versión mayor con cambios incompatibles; consulta [CHANGELOG.md](./CHANGELOG.md) para las notas de migración.  
-Diseñado con tipado estricto en TypeScript, cero dependencias en runtime e integración del lado del servidor en Node.js `>=20`.
+Diseñado con tipado estricto en TypeScript, cero dependencias en runtime e integración en **Node.js `>=20`**, **AWS Lambda** y **Cloudflare Workers** (sin `nodejs_compat`).
 
 ---
 
@@ -21,10 +21,10 @@ Diseñado con tipado estricto en TypeScript, cero dependencias en runtime e inte
 - 👥 **Módulo Users:** Gestión de miembros de la organización, roles e invitaciones por correo (`client.users`).
 - 🛡️ **Reglas y Evaluación GeoIdentity:** CRUD de reglas (`client.geoIdentity`) y evaluación de decisiones en servidor mediante `client.identity.evaluate(...)` y `geo-engine-node/identity` (`identityGuard`).
 - 🚧 **Gestión de Geocercas:** Creación y normalización automática de polígonos GeoJSON respaldados por PostGIS (`createGeofence`).
-- 📦 **Dual Package (ESM & CommonJS):** Compatible con `import` nativo y `require()`, empaquetado con `tsup` y definiciones `.d.ts` / `.d.cts`.
-- ⚡ **Cero dependencias en runtime:** Construido sobre APIs estándar de Node.js (`fetch`, `node:crypto`, `node:timers`, `AbortController`) para entornos de servidor Node.js `>=20`.
+- 📦 **Dual Package (ESM & CommonJS):** Compatible con `import` nativo y `require()`, empaquetado con `tsup` (`sideEffects: false`) y definiciones `.d.ts` / `.d.cts`.
+- ⚡ **Cero dependencias en runtime (100% Web Standards):** Construido estrictamente sobre `fetch`, Web Crypto API (`crypto.subtle`, `crypto.randomUUID`), `AbortController`, `TextEncoder` y timers estándar — funciona en Node.js `>=20`, AWS Lambda y Cloudflare Workers **sin `nodejs_compat`**.
 
-> **Nota de Runtime:** El SDK importa `node:crypto` y `node:timers`, por lo que está pensado para **servidores Node.js** (no es compatible con navegadores ni entornos edge sin capa de compatibilidad de Node). La `apiKey` secreta se almacena en un campo privado `#` y no se expone en `client.options`, `JSON.stringify` ni `util.inspect`.
+> **Nota de Runtime y Seguridad:** `AsyncIngester` usa un timer periódico pensado para servidores de larga vida (en Workers/Serverless, drena explícitamente con `await ingester.stop()`, por ejemplo dentro de `ctx.waitUntil(...)`). Tanto `apiKey` como `jwtToken` se almacenan en campos privados `#` y no se exponen en `client.options` (protegido con `Object.freeze`), `JSON.stringify` ni `util.inspect`.
 
 ---
 
@@ -69,7 +69,7 @@ try {
 ### CommonJS
 
 ```js
-const GeoEngine = require('geo-engine-node');
+const { GeoEngine } = require('geo-engine-node');
 
 const apiKey = process.env.GEOENGINE_API_KEY;
 if (!apiKey) throw new Error('GEOENGINE_API_KEY is not set');
@@ -85,7 +85,9 @@ client.sendLocation('scooter-09', 19.4326, -99.1332)
 ## 🛡️ Evaluación GeoIdentity en Tiempo de Ejecución (`/v1/evaluate` e `identityGuard`)
 
 > [!IMPORTANT]
-> **Solo servidor y llave secreta:** `POST /v1/evaluate` autentica únicamente con `Authorization: Bearer <llave_secreta>` y **no** admite CORS desde navegadores. Nunca expongas la API key ni importes `geo-engine-node/identity` en código de navegador (si `window` está definido, el módulo lanza un error inmediato).
+> **Solo servidor/Edge y llave secreta:** `POST /v1/evaluate` autentica únicamente con `Authorization: Bearer <llave_secreta>` y **no** admite CORS desde navegadores. Nunca expongas la API key ni llames a `client.identity.evaluate` / `identityGuard` en código de navegador (invocarlos cuando `window` está definido lanza un error inmediato; importar `geo-engine-node/identity` no tiene efectos secundarios top-level para preservar tree-shaking con `sideEffects: false`).
+>
+> **Separación de entrypoints:** `identityGuard` (middleware Express/Connect) y sus tipos (`GuardRequest`, `GuardResponse`, `NextFunction`, `IdentityGuardClient`, `IdentityGuardOptions`) se exportan **exclusivamente** desde `geo-engine-node/identity` para mantener el entrypoint raíz libre de tipos acoplados a Express.
 
 ### Evaluación Directa (`client.identity.evaluate`)
 
@@ -116,12 +118,32 @@ try {
   if (isTransient(err)) {
     // Red, timeout, 5xx o 429 tras el plazo de 500ms y un reintento
   } else if (err instanceof IdentityIntegrationError) {
-    // 400, 401, 403 de borde, 404, 422 o respuesta inesperada (NO aplicar failOpen)
+    // 400, 401, 403 (application/problem+json), 404, 422 o respuesta inesperada (NO aplicar failOpen)
   }
 }
 ```
 
+### Cloudflare Workers (sin `nodejs_compat`)
+
+```ts
+import { GeoEngine } from 'geo-engine-node';
+
+export default {
+  async fetch(request: Request, env: { GEOENGINE_API_KEY: string }): Promise<Response> {
+    const client = new GeoEngine(env.GEOENGINE_API_KEY);
+    const decision = await client.identity.evaluate({
+      scope: 'login',
+      subject: { user_id: 'user_2abc123' },
+      context: { ip: request.headers.get('CF-Connecting-IP') ?? undefined },
+    });
+    return Response.json(decision);
+  },
+};
+```
+
 ### Middleware Express / Connect (`identityGuard`)
+
+Exportado exclusivamente desde `geo-engine-node/identity`:
 
 ```ts
 import GeoEngine from 'geo-engine-node';
@@ -153,8 +175,8 @@ app.post(
 );
 ```
 
-- **`failOpen` (obligatorio, sin valor por defecto):** aplica **solo** ante errores transitorios (`timeout`, `network`, `server_error`, `rate_limited`) o un valor de `decision` desconocido (`unknown_decision`). En ese caso entrega a `onDecision` una decisión sintética con `fallback: true`, `fallback_reason` y `meta.source = 'sdk_fallback'`.
-- **Errores de integración nunca aplican `failOpen`:** `400`, `401`, `403` (incluido `403` de borde sin `problem+json`), `404`, `422`, parámetros locales inválidos o respuestas con forma inesperada llaman a `onIntegrationError` y responden `500` (`{ error: 'internal_error' }`).
+- **`failOpen` (obligatorio, sin valor por defecto):** aplica **solo** ante errores transitorios (`timeout`, `network`, `server_error`, `rate_limited`, `edge_forbidden`) o un valor de `decision` desconocido (`unknown_decision`). En ese caso entrega a `onDecision` una decisión sintética con `fallback: true`, `fallback_reason` y `meta.source = 'sdk_fallback'`.
+- **Errores de integración nunca aplican `failOpen`:** `400`, `401`, `403` (`application/problem+json`), `404`, `422`, parámetros locales inválidos o respuestas con forma inesperada llaman a `onIntegrationError` y responden `500` (`{ error: 'internal_error' }`). Las respuestas `403` de borde sin `application/problem+json` se tratan como `IdentityTransientError` (`reason: 'edge_forbidden'`) conforme al contrato `/v1/evaluate`.
 - **`CHALLENGE`:** llama a `onChallenge` si se configura; si falta, responde `403` con `{ error: 'challenge_required', hint: 'step_up' }` y nunca llama a `next()`.
 - **`context.location`:** si el scope evalúa condiciones geográficas y no se envía `location`, `/v1/evaluate` responde HTTP `200` con la señal `location_missing` (puede bloquear como decisión normal, no como error).
 - **Plazo y reintentos:** `evaluate` aplica un plazo total por defecto de `500 ms` (`identityTimeoutMs` o `timeoutMs` por llamada) y como máximo 1 reintento con jitter ante fallos transitorios (respetando `Retry-After` si cabe en el plazo restante), reutilizando el mismo `X-Request-Id`.
@@ -323,7 +345,7 @@ const client = new GeoEngine(apiKey, {
 | :--- | :--- | :--- | :--- |
 | `apiKey` | `string` | Clave secreta de autenticación (almacenada en privado; no expuesta en `client.options`) | (requerido) |
 | `environment` | `string` | Target (`'live'` o `'test'`) en cabecera `X-Geo-Environment` de rutas legadas | `'live'` |
-| `jwtToken` | `string` | Token Bearer opcional en rutas legadas | `undefined` |
+| `jwtToken` | `string` | Token Bearer opcional en rutas legadas (almacenado en privado; no expuesto en `client.options`) | `undefined` |
 | `apiServiceUrl` | `string` | URL del api-service (Spatial, Users, GeoIdentity y `/v1/evaluate`) | `'https://api.geoengine.dev'` |
 | `ingestUrl` | `string` | URL del servicio de ingestión de telemetría | `'https://ingest.geoengine.dev'` |
 | `managementUrl` | `string` | URL del servicio de control y geocercas | `'https://management.geoengine.dev'` |
@@ -335,7 +357,7 @@ const client = new GeoEngine(apiKey, {
 | `flushInterval` | `number` | Intervalo de vaciado de `AsyncIngester` en ms | `500` |
 | `bufferSize` | `number` | Capacidad máxima de la cola de `AsyncIngester` | `5000` |
 
-> **Autenticación legada vs `/v1/evaluate`:** Las rutas legadas envían `X-API-Key`, `X-Geo-Environment`, `X-Request-Time` y `X-Signature` (HMAC-SHA256 del timestamp usando `apiKey`, más `Authorization: Bearer` si se configura `jwtToken`). `/v1/evaluate` envía **únicamente** `Authorization: Bearer <apiKey>` y `X-Request-Id`.
+> **Autenticación legada vs `/v1/evaluate`:** Las rutas legadas envían `X-API-Key`, `X-Geo-Environment`, `X-Request-Time` y `X-Signature` (HMAC-SHA256 asíncrono vía `await generateHMACSignature(apiKey, timestamp)` con Web Crypto `crypto.subtle`, más `Authorization: Bearer` si se configura `jwtToken`). `/v1/evaluate` envía **únicamente** `Authorization: Bearer <apiKey>` y `X-Request-Id`.
 
 ---
 
@@ -349,9 +371,11 @@ import {
   ValidationError,
   GeofenceNotFoundError,
   QuotaExceededError,
+  RateLimitError,
   AuthenticationError,
   ForbiddenError,
   TimeoutError,
+  NetworkError,
   SpatialAPIError,
 } from 'geo-engine-node';
 
@@ -360,6 +384,8 @@ try {
 } catch (error) {
   if (error instanceof GeofenceNotFoundError) {
     // 204 No Content o 404 Not Found
+  } else if (error instanceof RateLimitError) {
+    // 429 Too Many Requests (subclase de QuotaExceededError)
   } else if (error instanceof QuotaExceededError) {
     // 402 Payment Required o código QUOTA_EXCEEDED
   } else if (error instanceof AuthenticationError) {
@@ -367,7 +393,9 @@ try {
   } else if (error instanceof ForbiddenError) {
     // 403 Forbidden
   } else if (error instanceof TimeoutError) {
-    // Tiempo de espera agotado
+    // Tiempo de espera agotado (petición o lectura del body)
+  } else if (error instanceof NetworkError) {
+    // Error de red tras agotar reintentos
   } else if (error instanceof ValidationError) {
     // Validación local fallida (coordenadas fuera de rango o ID faltante)
   }
@@ -376,13 +404,13 @@ try {
 
 Los módulos Users y CRUD de GeoIdentity lanzan subclases de `APIServiceError` (`UserNotFoundError`, `RuleNotFoundError`, `UserAlreadyExistsError`, `InvitationPendingError`, `LastAdminError`, `LastSubjectError`) y solo reintentan peticiones `GET`.
 
-GeoIdentity `/v1/evaluate` lanza `IdentityTransientError` (red, timeout, `5xx`, `429`) o `IdentityIntegrationError` (`400`, `401`, `403` incluido el `403` de borde, `404`, `422`, payload o configuración inválida) y exporta `isTransient(err)`.
+GeoIdentity `/v1/evaluate` lanza `IdentityTransientError` (red, timeout, `5xx`, `429`, `403` de borde sin `problem+json`) o `IdentityIntegrationError` (`400`, `401`, `403` con `problem+json`, `404`, `422`, payload o configuración inválida) y exporta `isTransient(err)`.
 
 ---
 
 ## 🧪 Pruebas y Compilación
 
-Todas las pruebas se ejecutan localmente contra servidores `node:http` simulados (sin red real):
+Todas las pruebas se ejecutan localmente contra servidores `node:http` simulados y un sandbox Edge/Workers con `esbuild` + `node:vm` (sin red real):
 
 ```bash
 npm run typecheck

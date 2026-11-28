@@ -128,7 +128,12 @@ export interface EvaluateResponse {
   meta: EvaluateMeta;
 }
 
-export type IdentityTransientReason = 'timeout' | 'network' | 'server_error' | 'rate_limited';
+export type IdentityTransientReason =
+  | 'timeout'
+  | 'network'
+  | 'server_error'
+  | 'rate_limited'
+  | 'edge_forbidden';
 
 export type FallbackReason = IdentityTransientReason | 'unknown_decision';
 
@@ -136,7 +141,6 @@ export type IdentityIntegrationReason =
   | 'invalid_request'
   | 'malformed_request'
   | 'unauthorized'
-  | 'edge_forbidden'
   | 'forbidden'
   | 'not_found'
   | 'scope_not_found'

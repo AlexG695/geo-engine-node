@@ -740,7 +740,7 @@ describe('GeoIdentity /v1/evaluate & identityGuard', () => {
     assert.ok(elapsed < 150, `Expected fail fast, took ${elapsed}ms`);
   });
 
-  it('throws IdentityIntegrationError on 401, edge 403, 422 scope-not-found, 400, and guard never applies failOpen', async () => {
+  it('throws IdentityIntegrationError on 401, 422 scope-not-found, 400, and guard never applies failOpen', async () => {
     const cases = [
       {
         name: '401 unauthorized',
@@ -753,14 +753,6 @@ describe('GeoIdentity /v1/evaluate & identityGuard', () => {
           detail: 'Invalid bearer key',
         }),
         expectedReason: 'unauthorized',
-      },
-      {
-        name: '403 edge non-problem+json',
-        status: 403,
-        contentType: 'application/json',
-        body: JSON.stringify({ error: 'missing custom origin header internal-secret' }),
-        expectedReason: 'edge_forbidden',
-        expectedMessagePart: 'bloqueado en el borde',
       },
       {
         name: '422 scope-not-found',
@@ -832,6 +824,55 @@ describe('GeoIdentity /v1/evaluate & identityGuard', () => {
     }
   });
 
+  it('treats edge 403 (non-problem+json) as IdentityTransientError without retry and applies failOpen in guard', async () => {
+    const mock = await startMockServer((_req, res) => {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'missing custom origin header internal-secret' }));
+    });
+
+    const client = makeClient(mock.url);
+    const err = await client.identity
+      .evaluate({ scope: 'login', subject: { user_id: 'u1' } })
+      .catch((e) => e);
+
+    assert.ok(err instanceof IdentityTransientError);
+    assert.ok(err instanceof RootTransientError);
+    assert.ok(err instanceof cjsIdentity.IdentityTransientError);
+    assert.equal(isTransient(err), true);
+    assert.equal(err.status, 403);
+    assert.equal(err.reason, 'edge_forbidden');
+    assert.ok(err.message.toLowerCase().includes('bloqueado en el borde'));
+    assert.equal(err.message.includes('internal-secret'), false);
+    assert.equal(mock.captured.length, 1);
+
+    const openDecisions = [];
+    const outOpen = await runMiddleware(
+      identityGuard({
+        client,
+        scope: 'login',
+        failOpen: true,
+        getSubject: () => ({ user_id: 'u1' }),
+        onDecision: (d) => openDecisions.push(d),
+      })
+    );
+    assert.equal(outOpen.nextCalled, true);
+    assert.equal(openDecisions[0].decision, 'ALLOW');
+    assert.equal(openDecisions[0].fallback, true);
+    assert.equal(openDecisions[0].fallback_reason, 'edge_forbidden');
+
+    const outClosed = await runMiddleware(
+      identityGuard({
+        client,
+        scope: 'login',
+        failOpen: false,
+        getSubject: () => ({ user_id: 'u1' }),
+      })
+    );
+    assert.equal(outClosed.nextCalled, false);
+    assert.equal(outClosed.statusCode, 403);
+    assert.deepEqual(outClosed.body, { error: 'access_denied' });
+  });
+
   it('performs minimal local validation and lets server enforce scope pattern (422)', async () => {
     const mock = await startMockServer((_req, res) => {
       res.writeHead(422, { 'Content-Type': 'application/problem+json' });
@@ -853,6 +894,62 @@ describe('GeoIdentity /v1/evaluate & identityGuard', () => {
     );
     await assert.rejects(
       client.identity.evaluate({ scope: 'login', subject: {} }),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate({ scope: 'login', subject: { user_id: 'u1' } }, { requestId: '' }),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate(
+        { scope: 'login', subject: { user_id: 'u1' } },
+        { requestId: 'a'.repeat(129) }
+      ),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate(
+        { scope: 'login', subject: { user_id: 'u1' } },
+        { requestId: 'bad\r\nid' }
+      ),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate({
+        scope: 'login',
+        subject: { user_id: 'u1' },
+        context: { location: { lat: 95, lng: 0 } },
+      }),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate({
+        scope: 'login',
+        subject: { user_id: 'u1' },
+        context: { location: { lat: 19.4, lng: -99.1, accuracy_m: -5 } },
+      }),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate({
+        scope: 'login',
+        subject: { user_id: 'u1' },
+        context: 'invalid-context',
+      }),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate({
+        scope: 'login',
+        subject: { user_id: 'u1', roles: Array.from({ length: 33 }, (_, i) => `r${i}`) },
+      }),
+      (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
+    );
+    await assert.rejects(
+      client.identity.evaluate({
+        scope: 'login',
+        subject: { user_id: 'u1', roles: ['admin', '  '] },
+      }),
       (err) => err instanceof IdentityIntegrationError && err.reason === 'invalid_request'
     );
     assert.equal(mock.captured.length, 0);
@@ -1043,9 +1140,9 @@ describe('GeoIdentity /v1/evaluate & identityGuard', () => {
         }),
       (err) => /servidor|navegador|secreta|CORS/i.test(err.message)
     );
-    await assert.rejects(
-      import('../dist/identity.js?browser-check=1'),
-      (err) => /servidor|navegador|secreta|CORS/i.test(err.message)
-    );
+    // Importing the module remains side-effect-free (enables tree-shaking / sideEffects: false),
+    // while calling evaluate() or identityGuard() throws immediately when window is defined.
+    const mod = await import('../dist/identity.js?browser-check=1');
+    assert.equal(typeof mod.identityGuard, 'function');
   });
 });

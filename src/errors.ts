@@ -125,10 +125,10 @@ export class SpatialAPIError extends APIError {
     statusText?: string,
     details: SpatialErrorDetail[] = []
   ) {
-    const formattedMessage = code
+    super(statusCode, message);
+    this.message = code
       ? `geoengine: spatial API error (status ${statusCode}, code ${code}): ${message}`
       : `geoengine: spatial API error (status ${statusCode}): ${message}`;
-    super(statusCode, formattedMessage);
     this.name = 'SpatialAPIError';
     this.code = code;
     this.statusText = statusText;
@@ -147,12 +147,14 @@ export class SpatialAPIError extends APIError {
   }
 
   /**
-   * Returns true if the error indicates quota limit was hit.
+   * Returns true if the error indicates quota or rate limit was hit.
    */
   isQuotaExceeded(): boolean {
     return (
       this.statusCode === 402 ||
-      this.code === 'QUOTA_EXCEEDED'
+      this.statusCode === 429 ||
+      this.code === 'QUOTA_EXCEEDED' ||
+      this.code === 'RATE_LIMITED'
     );
   }
 
@@ -195,9 +197,34 @@ export class GeofenceNotFoundError extends SpatialAPIError {
  * Equivalent to Go's ErrQuotaExceeded.
  */
 export class QuotaExceededError extends SpatialAPIError {
-  constructor(message = 'request quota exceeded', statusCode = 402, details: SpatialErrorDetail[] = []) {
-    super(statusCode, 'QUOTA_EXCEEDED', message, 'Payment Required', details);
+  constructor(
+    message = 'request quota exceeded',
+    statusCode = 402,
+    details: SpatialErrorDetail[] = [],
+    code = 'QUOTA_EXCEEDED'
+  ) {
+    super(
+      statusCode,
+      code,
+      message,
+      statusCode === 429 ? 'Too Many Requests' : 'Payment Required',
+      details
+    );
     this.name = 'QuotaExceededError';
+  }
+}
+
+/**
+ * Specific error thrown when rate limit is exceeded (HTTP 429).
+ */
+export class RateLimitError extends QuotaExceededError {
+  constructor(
+    message = 'rate limit exceeded',
+    statusCode = 429,
+    details: SpatialErrorDetail[] = []
+  ) {
+    super(message, statusCode, details, 'RATE_LIMITED');
+    this.name = 'RateLimitError';
   }
 }
 
@@ -230,6 +257,16 @@ export class TimeoutError extends GeoEngineError {
   constructor(timeoutMs: number) {
     super(`geoengine: request exceeded the timeout limit of ${timeoutMs}ms`);
     this.name = 'TimeoutError';
+  }
+}
+
+/**
+ * Error thrown when a network-level failure occurs after retries are exhausted.
+ */
+export class NetworkError extends GeoEngineError {
+  constructor(message: string) {
+    super(`geoengine: network error: ${message}`);
+    this.name = 'NetworkError';
   }
 }
 

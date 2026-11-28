@@ -14,6 +14,7 @@ import { SpatialService } from './spatial.js';
 import { UsersService } from './users.js';
 import {
   validateAndNormalizePolygon,
+  validateCoordinates,
   validateDeviceId,
 } from './validation.js';
 
@@ -133,6 +134,7 @@ export class GeoEngine {
     }
 
     const validId = validateDeviceId(deviceId);
+    validateCoordinates(lat, lng);
 
     const payload = {
       device_id: validId,
@@ -187,6 +189,7 @@ export class GeoEngine {
       endpoint,
       method: 'POST',
       body: payload,
+      noRetry: true,
     });
   }
 

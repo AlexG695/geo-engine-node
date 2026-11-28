@@ -1,7 +1,3 @@
-import { assertServerEnvironment } from './runtime.js';
-
-assertServerEnvironment();
-
 export { IdentityService, type IdentityServiceConfig } from './evaluate.js';
 export { identityGuard } from './guard.js';
 export {

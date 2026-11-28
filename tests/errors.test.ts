@@ -11,7 +11,9 @@ import {
   InvalidCoordinatesError,
   InvalidLatitudeError,
   InvalidLongitudeError,
+  NetworkError,
   QuotaExceededError,
+  RateLimitError,
   SpatialAPIError,
   TimeoutError,
   ValidationError,
@@ -29,14 +31,27 @@ describe('Error Hierarchy & Validation Helpers', () => {
     expect(err).toBeInstanceOf(GeoEngineError);
   });
 
-  it('evaluates SpatialAPIError helper methods', () => {
+  it('evaluates SpatialAPIError helper methods and avoids duplicate prefix', () => {
     const notFound = new SpatialAPIError(404, 'NOT_FOUND', 'geofence missing');
     expect(notFound.isNotFound()).toBe(true);
     expect(notFound.isQuotaExceeded()).toBe(false);
+    expect(notFound.message).toBe('geoengine: spatial API error (status 404, code NOT_FOUND): geofence missing');
+    expect(notFound.message).not.toContain('geoengine: API error');
 
     const quota = new SpatialAPIError(402, 'QUOTA_EXCEEDED', 'limit reached');
     expect(quota.isQuotaExceeded()).toBe(true);
     expect(quota.isUnauthorized()).toBe(false);
+
+    const rateLimited = new RateLimitError();
+    expect(rateLimited).toBeInstanceOf(QuotaExceededError);
+    expect(rateLimited).toBeInstanceOf(SpatialAPIError);
+    expect(rateLimited.statusCode).toBe(429);
+    expect(rateLimited.code).toBe('RATE_LIMITED');
+    expect(rateLimited.isQuotaExceeded()).toBe(true);
+
+    const netErr = new NetworkError('ECONNREFUSED');
+    expect(netErr).toBeInstanceOf(GeoEngineError);
+    expect(netErr.message).toBe('geoengine: network error: ECONNREFUSED');
 
     const unauth = new SpatialAPIError(401, 'UNAUTHORIZED', 'bad key');
     expect(unauth.isUnauthorized()).toBe(true);
