@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { ClientClosedError } from '../errors.js';
 import { USER_AGENT } from '../http.js';
 import { IdentityIntegrationError, IdentityTransientError } from './errors.js';
@@ -361,10 +360,14 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 }
 
 async function readTextWithAbort(
-  response: { text: () => Promise<string> },
+  response: {
+    text: () => Promise<string>;
+    body?: { cancel?: () => Promise<unknown> | unknown } | null;
+  },
   signal: AbortSignal
 ): Promise<string> {
   if (signal.aborted) {
+    void Promise.resolve(response.body?.cancel?.()).catch(() => {});
     const abortErr = new Error('The operation was aborted.');
     abortErr.name = 'AbortError';
     throw abortErr;
@@ -377,6 +380,7 @@ async function readTextWithAbort(
         return;
       }
       settled = true;
+      void Promise.resolve(response.body?.cancel?.()).catch(() => {});
       const abortErr = new Error('The operation was aborted.');
       abortErr.name = 'AbortError';
       reject(abortErr);
@@ -467,6 +471,60 @@ export class IdentityService {
       });
     }
 
+    if (request.subject.roles !== undefined) {
+      if (
+        !Array.isArray(request.subject.roles) ||
+        request.subject.roles.length > 32 ||
+        !request.subject.roles.every((r) => isNonEmptyString(r))
+      ) {
+        throw new IdentityIntegrationError({
+          message: 'GeoIdentity: subject.roles debe ser un arreglo de hasta 32 cadenas no vacías',
+          reason: 'invalid_request',
+          apiKeyToRedact: apiKey,
+        });
+      }
+    }
+
+    if (request.context !== undefined && request.context !== null) {
+      if (!isPlainObject(request.context)) {
+        throw new IdentityIntegrationError({
+          message: 'GeoIdentity: context debe ser un objeto',
+          reason: 'invalid_request',
+          apiKeyToRedact: apiKey,
+        });
+      }
+      if (request.context.location !== undefined && request.context.location !== null) {
+        const loc = request.context.location;
+        if (
+          !isPlainObject(loc) ||
+          typeof loc.lat !== 'number' ||
+          !Number.isFinite(loc.lat) ||
+          loc.lat < -90 ||
+          loc.lat > 90 ||
+          typeof loc.lng !== 'number' ||
+          !Number.isFinite(loc.lng) ||
+          loc.lng < -180 ||
+          loc.lng > 180
+        ) {
+          throw new IdentityIntegrationError({
+            message: 'GeoIdentity: context.location requiere lat [-90, 90] y lng [-180, 180] válidos',
+            reason: 'invalid_request',
+            apiKeyToRedact: apiKey,
+          });
+        }
+        if (
+          loc.accuracy_m !== undefined &&
+          (typeof loc.accuracy_m !== 'number' || !Number.isFinite(loc.accuracy_m) || loc.accuracy_m < 0)
+        ) {
+          throw new IdentityIntegrationError({
+            message: 'GeoIdentity: context.location.accuracy_m debe ser un número finito mayor o igual a 0',
+            reason: 'invalid_request',
+            apiKeyToRedact: apiKey,
+          });
+        }
+      }
+    }
+
     const timeoutMs = options?.timeoutMs ?? this.#getTimeoutMs() ?? DEFAULT_IDENTITY_TIMEOUT_MS;
     if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new IdentityIntegrationError({
@@ -476,15 +534,25 @@ export class IdentityService {
       });
     }
 
-    if (options?.requestId !== undefined && typeof options.requestId !== 'string') {
-      throw new IdentityIntegrationError({
-        message: 'GeoIdentity: requestId debe ser una cadena de texto',
-        reason: 'invalid_request',
-        apiKeyToRedact: apiKey,
-      });
+    if (options?.requestId !== undefined) {
+      if (
+        typeof options.requestId !== 'string' ||
+        options.requestId.trim().length === 0 ||
+        options.requestId.length > 128 ||
+        /[\u0000-\u001F\u007F]/.test(options.requestId)
+      ) {
+        throw new IdentityIntegrationError({
+          message:
+            'GeoIdentity: requestId debe ser una cadena no vacía de máximo 128 caracteres sin caracteres de control',
+          reason: 'invalid_request',
+          apiKeyToRedact: apiKey,
+        });
+      }
     }
 
-    const requestId = options?.requestId ?? randomUUID();
+    const requestId =
+      options?.requestId ??
+      (globalThis as { crypto: { randomUUID: () => string } }).crypto.randomUUID();
     const endpoint = `${this.#getBaseUrl().replace(/\/+$/, '')}/v1/evaluate`;
     const bodyJson = JSON.stringify(buildRequestPayload(request));
     const fetchFn = this.#getFetch();
@@ -529,7 +597,7 @@ export class IdentityService {
       const timeoutId = setTimeout(() => controller.abort(), remainingMs);
 
       try {
-        const response = await fetchFn(endpoint, {
+        const response = await fetchFn.call(globalThis, endpoint, {
           method: 'POST',
           headers,
           body: bodyJson,
@@ -645,7 +713,7 @@ export class IdentityService {
         }
 
         if (response.status === 403 && !problem) {
-          throw new IdentityIntegrationError({
+          throw new IdentityTransientError({
             message: 'GeoIdentity: bloqueado en el borde (HTTP 403)',
             status: 403,
             requestId: echoedRequestId ?? requestId,

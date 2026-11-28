@@ -134,8 +134,9 @@ describe('no secret leakage', () => {
     }
   }
 
-  it('client, its options and its services never contain the key', () => {
-    const client = new GeoEngine(SECRET, { baseUrl: 'https://example.com', jwtToken: 'jwt-x' });
+  it('client, its options and its services never contain the key or jwtToken, and options are frozen', () => {
+    const jwtSecret = ['jwt', 'secret', 'token', '88ab12'].join('-');
+    const client = new GeoEngine(SECRET, { baseUrl: 'https://example.com', jwtToken: jwtSecret });
     expectNoSecret(client);
     expectNoSecret(client.options);
     expectNoSecret(client.spatial);
@@ -143,6 +144,13 @@ describe('no secret leakage', () => {
     expectNoSecret(client.geoIdentity);
     expectNoSecret(client.identity);
     expect('apiKey' in client.options).toBe(false);
+    expect('jwtToken' in client.options).toBe(false);
+    expect(JSON.stringify(client.options)).not.toContain(jwtSecret);
+    expect(inspect(client.options, { depth: null, showHidden: true })).not.toContain(jwtSecret);
+    expect(Object.isFrozen(client.options)).toBe(true);
+    expect(() => {
+      (client.options as { apiServiceUrl: string }).apiServiceUrl = 'http://evil.example.com';
+    }).toThrow(TypeError);
   });
 
   it('identity errors never contain the key, even if the message echoes it', () => {

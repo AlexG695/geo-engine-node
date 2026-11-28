@@ -38,8 +38,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Unit tests, build, identity and format tests
+      - name: Unit tests, build, identity, format and Edge tests
         run: npm test
+
+      - name: Validate package exports and types (publint)
+        run: npx --yes publint@0.3.12 --strict
 
       - name: Verify entry points import (ESM and CJS)
         run: |

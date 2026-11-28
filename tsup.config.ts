@@ -33,6 +33,7 @@ export default defineConfig({
     identity: 'src/identity/index.ts',
   },
   format: ['cjs', 'esm'],
+  platform: 'neutral',
   define: { __SDK_VERSION__: JSON.stringify(pkg.version) },
   dts: true,
   clean: true,

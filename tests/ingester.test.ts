@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AsyncIngester, GeoEngine } from '../src/index.js';
+import { AsyncIngester, GeoEngine, ValidationError } from '../src/index.js';
 
 describe('AsyncIngester (Table-Driven)', () => {
   it('handles enqueue and stop lifecycle correctly', async () => {
@@ -82,5 +82,12 @@ describe('AsyncIngester (Table-Driven)', () => {
 
     await ingester.stop();
     client.close();
+  });
+
+  it('rejects invalid bufferSize, batchSize, and flushIntervalMs', () => {
+    const mockClient = { sendLocation: vi.fn().mockResolvedValue(undefined) };
+    expect(() => new AsyncIngester(mockClient, 0, 10, 100)).toThrow(ValidationError);
+    expect(() => new AsyncIngester(mockClient, 10, 0, 100)).toThrow(ValidationError);
+    expect(() => new AsyncIngester(mockClient, 10, 10, 0)).toThrow(ValidationError);
   });
 });

@@ -1,5 +1,5 @@
+import { ValidationError } from './errors.js';
 import type { LocationPing } from './models.js';
-import { clearInterval, setInterval } from 'node:timers';
 
 export interface IngesterClient {
   sendLocation(
@@ -20,7 +20,7 @@ export class AsyncIngester {
   private readonly intervalMs: number;
   private readonly queue: LocationPing[] = [];
   private readonly inFlightPromises: Set<Promise<unknown>> = new Set();
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof globalThis.setInterval> | null = null;
   private isClosed = false;
 
   constructor(
@@ -29,18 +29,29 @@ export class AsyncIngester {
     batchSize = 100,
     flushIntervalMs = 500
   ) {
+    if (typeof bufferSize !== 'number' || !Number.isInteger(bufferSize) || bufferSize <= 0) {
+      throw new ValidationError('geoengine: bufferSize must be a positive integer');
+    }
+    if (typeof batchSize !== 'number' || !Number.isInteger(batchSize) || batchSize <= 0) {
+      throw new ValidationError('geoengine: batchSize must be a positive integer');
+    }
+    if (typeof flushIntervalMs !== 'number' || !Number.isFinite(flushIntervalMs) || flushIntervalMs <= 0) {
+      throw new ValidationError('geoengine: flushIntervalMs must be a finite number greater than 0');
+    }
+
     this.client = client;
     this.bufferSize = bufferSize;
     this.batchSize = batchSize;
     this.intervalMs = flushIntervalMs;
 
-    this.timer = setInterval(() => {
+    this.timer = globalThis.setInterval(() => {
       void this.flush();
     }, this.intervalMs);
 
     // Unref timer so it doesn't block Node process termination if left running
-    if (this.timer && typeof this.timer.unref === 'function') {
-      this.timer.unref();
+    const unreffable = this.timer as { unref?: () => void } | null;
+    if (unreffable && typeof unreffable.unref === 'function') {
+      unreffable.unref();
     }
   }
 
@@ -106,7 +117,7 @@ export class AsyncIngester {
     this.isClosed = true;
 
     if (this.timer) {
-      clearInterval(this.timer);
+      globalThis.clearInterval(this.timer);
       this.timer = null;
     }
 
